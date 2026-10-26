@@ -34,7 +34,11 @@ Abre el panel **Chat Splitter** en el menú de acceso rápido:
 
 - **Separar chat y juego**: activa o desactiva todo el plugin.
 - **Separar también sin TV**: activa el modo portátil (juego en bocinas, chat en audífonos).
-- **Fijar la salida del juego**: SteamOS suele mudar todo el audio a los audífonos cuando los conectas; esto deja el juego en la TV o en las bocinas.
+- **Fijar la salida del juego**: SteamOS suele mudar todo el audio a los audífonos cuando los conectas; esto deja el juego en la TV o en las bocinas. Los cambios que hagas tú en la configuración de Steam sí se respetan.
+- **Salidas**: escoge la salida del juego y la del chat, o déjalas en *Automático*.
+  - Juego, automático: la TV si está conectada; si no, las bocinas.
+  - Chat, automático: Bluetooth > USB > jack > bocinas, nunca la misma salida que el juego.
+  - Si cambias la salida tú mismo en la configuración de audio de Steam, el plugin lo respeta en vez de revertirlo. Escoge *Automático* en el panel para volver a lo normal.
 - **Volumen**: sliders separados para juego y chat.
 - **Apps sonando ahora**: lista todo lo que está reproduciendo audio. Activa el toggle de cualquier app para tratarla como chat (por ejemplo, el chat de voz de Steam o un navegador). Se guarda como regla.
 - **Reglas de chat**: palabras clave que identifican apps de chat. Por defecto: discord, vesktop, webcord, armcord, legcord.

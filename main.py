@@ -18,6 +18,7 @@ import json
 import os
 import pwd
 import shutil
+import time
 
 import decky
 
@@ -40,10 +41,13 @@ DEFAULT_SETTINGS = {
     "last_external_sink": "",
     "game_volume": 100,
     "chat_volume": 100,
+    "game_output": "",  # "" = automático
+    "chat_output": "",
 }
 
 # Pistas para reconocer la salida interna de la Steam Deck (LCD = acp5x, OLED = SOF + nau8821)
 INTERNAL_HINTS = ("nau8821", "acp5x", "acp6x", "amd_sof", "sof-nau", "acp-")
+HOTPLUG_GRACE = 5.0  # seg. después de conectar algo en que un cambio de salida NO cuenta como del usuario
 IGNORED_SINK_HINTS = ("null", "easyeffects", "monitor", "dummy", "auto_null")
 
 
@@ -53,6 +57,10 @@ class Plugin:
     vol_applied: dict = {}  # sink-input index -> % aplicado
     overrode_default: bool = False
     natural_default: str = ""
+    expected_default: str = ""
+    user_game_sink: str | None = None  # escogido en Settings de Steam (temporal)
+    hw_sig: tuple = ()
+    hw_changed_at: float = 0.0
     status: dict = {}
     _tasks: list = []
     _apply_event: asyncio.Event | None = None
@@ -273,57 +281,96 @@ class Plugin:
             self._save_settings()
         docked = display_sink is not None
 
-        # --- audífonos personales: Bluetooth > USB > jack
+        # --- detectar si el usuario cambió la salida a mano (Settings de Steam)
+        now = time.monotonic()
+        sig = tuple(sorted(
+            (s["name"], tuple(sorted(str(p.get("availability", "")) for p in s.get("ports", []))))
+            for s in sinks
+        ))
+        if sig != self.hw_sig:
+            self.hw_sig = sig
+            self.hw_changed_at = now
+        if (enabled and self.expected_default and default != self.expected_default
+                and now - self.hw_changed_at > HOTPLUG_GRACE):
+            # Nada se conectó ni desconectó: fue el usuario
+            decky.logger.info(f"El usuario escogió {default} en Settings; se respeta")
+            self.user_game_sink = default
+        present = {
+            sn["name"] for sn in sinks
+            if not sn.get("ports") or any(self._port_available(p) for p in sn["ports"])
+        }
+        if self.user_game_sink and self.user_game_sink not in present:
+            self.user_game_sink = None  # ese dispositivo ya no está
+
+        # --- candidatos
         jack_sink, jack_port = self._jack_target(internal)
         speaker_sink, speaker_port = self._speaker_target(internal)
-        personal = None  # (sink, port, kind)
-        for s in sinks:
-            if kinds[s["name"]] == "bluetooth":
-                personal = (s["name"], None, "bluetooth")
-                break
-        if not personal:
-            for s in sinks:
-                if kinds[s["name"]] == "usb":
-                    personal = (s["name"], None, "usb")
-                    break
-        if not personal and jack_sink:
-            personal = (jack_sink, jack_port, "headphones")
+        auto_chat = []  # (sink, port, kind) en orden de prioridad
+        auto_chat += [(s["name"], None, "bluetooth") for s in sinks if kinds[s["name"]] == "bluetooth"]
+        auto_chat += [(s["name"], None, "usb") for s in sinks if kinds[s["name"]] == "usb"]
+        if jack_sink:
+            auto_chat.append((jack_sink, jack_port, "headphones"))
+        has_personal = bool(auto_chat)
+        if speaker_sink:
+            auto_chat.append((speaker_sink, speaker_port, "speakers"))
 
-        # --- decidir rutas
-        mode = "off"
-        game_sink = game_port = chat_sink = chat_port = None
-        chat_kind = None
-        warning = None
-        if docked:
-            mode = "tv"
+        # --- salida del juego
+        game_sink = game_port = None
+        game_source = "auto"
+        chosen_game = self.user_game_sink or self.settings.get("game_output") or ""
+        if chosen_game in present:
+            game_sink = chosen_game
+            game_source = "manual"
+            if chosen_game == speaker_sink:
+                game_port = speaker_port
+        elif docked:
             game_sink = display_sink
-            if personal:
-                chat_sink, chat_port, chat_kind = personal
-            else:
-                chat_sink, chat_port, chat_kind = speaker_sink, speaker_port, "speakers"
-        elif personal and split_undocked:
-            # Modo portátil: juego en bocinas, chat en audífonos
-            if personal[2] == "headphones" and speaker_sink == jack_sink:
-                # Deck LCD: bocinas y jack son el mismo dispositivo, no pueden sonar a la vez
-                warning = "Con audífonos de jack este modelo no puede usar las bocinas a la vez. Usa audífonos Bluetooth."
-            elif speaker_sink:
-                mode = "portable"
-                game_sink, game_port = speaker_sink, speaker_port
-                chat_sink, chat_port, chat_kind = personal
-            else:
-                warning = "No encontré las bocinas de la Deck mientras hay audífonos conectados."
+        elif has_personal and split_undocked and speaker_sink:
+            game_sink, game_port = speaker_sink, speaker_port
 
+        # --- salida del chat
+        chat_sink = chat_port = chat_kind = None
+        chat_source = "auto"
+        warning = None
+        chosen_chat = self.settings.get("chat_output") or ""
+        if chosen_chat in present and chosen_chat != game_sink:
+            chat_sink = chosen_chat
+            chat_kind = next((k for n, _, k in auto_chat if n == chosen_chat), kinds[chosen_chat])
+            chat_port = next((p for n, p, _ in auto_chat if n == chosen_chat), None)
+            chat_source = "manual"
+        elif game_sink:
+            if chosen_chat in present:
+                warning = "El chat y el juego escogieron la misma salida; el chat usa la automática."
+            for name, port, kind in auto_chat:
+                if name == game_sink:
+                    if kind == "headphones" and not game_port:
+                        continue
+                    if kind == "headphones":
+                        # Deck LCD: jack y bocinas son el mismo dispositivo
+                        warning = "Con audífonos de jack este modelo no puede usar las bocinas a la vez. Usa audífonos Bluetooth o USB."
+                    continue
+                chat_sink, chat_port, chat_kind = name, port, kind
+                break
+        elif has_personal and split_undocked and not speaker_sink:
+            warning = "No encontré las bocinas de la Deck mientras hay audífonos conectados."
+
+        if game_sink and chat_sink:
+            mode = "tv" if kinds.get(game_sink) in ("display", "other") else "portable"
+        else:
+            mode = "off"
         active = enabled and mode != "off"
 
         # --- el juego sigue la salida por defecto: fijarla
-        if active and game_sink and self.settings.get("keep_game_on_tv", True) and default != game_sink:
+        lock = self.settings.get("keep_game_on_tv", True) or game_source == "manual"
+        if active and game_sink and lock and default != game_sink:
             decky.logger.info(f"Default {default} -> {game_sink} (modo {mode})")
             await self._set_default(game_sink, default)
             default = game_sink
-        elif (not active or not self.settings.get("keep_game_on_tv", True)) and self.overrode_default:
+        elif (not active or not lock) and self.overrode_default:
             # Ya no hace falta fijar la salida: devolverle el control a SteamOS
             await self._release_default()
             default = (await self._pactl("get-default-sink")).strip()
+        self.expected_default = default
 
         # --- puertos correctos (sinks con varios puertos)
         if active:
@@ -392,10 +439,29 @@ class Plugin:
             "chat_sink": desc.get(chat_sink, chat_sink) if chat_sink else None,
             "chat_kind": chat_kind,
             "apps": list(seen.values()),
-            "sinks": {s["name"]: kinds[s["name"]] for s in sinks},
+            "game_source": game_source,
+            "chat_source": chat_source,
+            "game_from_settings": bool(self.user_game_sink),
+            "outputs": [
+                {"name": sn["name"], "label": self._label(sn, kinds[sn["name"]])}
+                for sn in sinks if sn["name"] in present
+            ],
             "warning": warning,
             "error": None,
         }
+
+    @staticmethod
+    def _label(sink: dict, kind: str) -> str:
+        desc = sink.get("description") or sink.get("name", "")
+        prefix = {
+            "bluetooth": "Bluetooth",
+            "usb": "USB",
+            "display": "TV/Pantalla",
+            "internal": "Deck",
+            "other": "Otro",
+        }.get(kind, "")
+        return f"{prefix}: {desc}" if prefix else desc
+
     async def _restore_one(self, idx, target):
         """Regresa un stream de chat y lo 'suelta' para que siga la salida por defecto."""
         node_id = self.moved.pop(idx, None)
@@ -472,6 +538,8 @@ class Plugin:
             "enabled": self.settings.get("enabled", True),
             "keep_game_on_tv": self.settings.get("keep_game_on_tv", True),
             "split_undocked": self.settings.get("split_undocked", True),
+            "game_output": self.settings.get("game_output", ""),
+            "chat_output": self.settings.get("chat_output", ""),
             "chat_rules": self.settings.get("chat_rules", []),
             "game_volume": int(self.settings.get("game_volume", 100)),
             "chat_volume": int(self.settings.get("chat_volume", 100)),
@@ -500,6 +568,17 @@ class Plugin:
 
     async def set_keep_game_on_tv(self, value: bool):
         self.settings["keep_game_on_tv"] = bool(value)
+        self._save_settings()
+        return await self.refresh()
+
+    async def set_game_output(self, name: str):
+        self.settings["game_output"] = name or ""
+        self.user_game_sink = None  # la elección del panel manda
+        self._save_settings()
+        return await self.refresh()
+
+    async def set_chat_output(self, name: str):
+        self.settings["chat_output"] = name or ""
         self._save_settings()
         return await self.refresh()
 

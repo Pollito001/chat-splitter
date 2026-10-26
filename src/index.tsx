@@ -1,5 +1,6 @@
 import {
   ButtonItem,
+  DropdownItem,
   Field,
   PanelSection,
   PanelSectionRow,
@@ -20,6 +21,10 @@ type Status = {
   chat_sink?: string | null;
   chat_kind?: "headphones" | "bluetooth" | "usb" | "speakers" | null;
   apps?: App[];
+  outputs?: { name: string; label: string }[];
+  game_source?: "auto" | "manual";
+  chat_source?: "auto" | "manual";
+  game_from_settings?: boolean;
   error?: string | null;
 };
 type State = {
@@ -29,6 +34,8 @@ type State = {
   chat_rules: string[];
   game_volume: number;
   chat_volume: number;
+  game_output: string;
+  chat_output: string;
   status: Status;
 };
 
@@ -40,6 +47,8 @@ const setSplitUndocked = callable<[boolean], State>("set_split_undocked");
 const setAppChat = callable<[string, boolean], State>("set_app_chat");
 const removeRule = callable<[string], State>("remove_rule");
 const resetRules = callable<[], State>("reset_rules");
+const setGameOutput = callable<[string], State>("set_game_output");
+const setChatOutput = callable<[string], State>("set_chat_output");
 const setVolume = callable<["game" | "chat", number], State>("set_volume");
 
 function VolumeSlider({
@@ -148,10 +157,24 @@ function Content() {
   const chatLabel = st.chat_kind ? `${kindLabel[st.chat_kind]} · ${st.chat_sink ?? ""}` : "—";
   const modeLabel =
     st.mode === "tv"
-      ? "TV: juego en la TV, chat en la Deck"
+      ? "Separando: juego en la TV"
       : st.mode === "portable"
-      ? "Portátil: juego en bocinas, chat en audífonos"
+      ? "Separando: juego y chat en salidas distintas"
       : "Sin separar (todo suena junto)";
+
+  const outputs = st.outputs || [];
+  const outputOptions = (current: string) => {
+    const opts = [{ data: "", label: "Automático" }, ...outputs.map((o) => ({ data: o.name, label: o.label }))];
+    // si la salida escogida no está conectada ahora, mostrarla igual
+    if (current && !outputs.some((o) => o.name === current)) {
+      opts.push({ data: current, label: "(desconectada) " + current.split(".").pop() });
+    }
+    return opts;
+  };
+  const gameDesc = st.game_from_settings
+    ? "Escogida en la configuración de Steam. Escoge Automático aquí para volver a lo normal."
+    : "Automático: la TV si está conectada, si no las bocinas";
+  const chatDesc = "Automático: Bluetooth > USB > jack > bocinas (nunca la misma que el juego)";
 
   return (
     <>
@@ -175,9 +198,31 @@ function Content() {
         <PanelSectionRow>
           <ToggleField
             label="Fijar la salida del juego"
-            description="Si conectas audífonos, el juego no se muda a ellos"
+            description="Si conectas algo, el juego no se muda solo. Los cambios que hagas tú en la configuración de Steam sí se respetan."
             checked={state.keep_game_on_tv}
             onChange={async (v) => setState(await setKeepGameOnTv(v))}
+          />
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Salidas">
+        <PanelSectionRow>
+          <DropdownItem
+            label="Salida del juego"
+            description={gameDesc}
+            rgOptions={outputOptions(state.game_output)}
+            selectedOption={st.game_from_settings ? undefined : state.game_output}
+            strDefaultLabel={st.game_from_settings ? `Steam: ${st.game_sink ?? ""}` : "Automático"}
+            onChange={async (o) => setState(await setGameOutput(String(o.data)))}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <DropdownItem
+            label="Salida del chat"
+            description={chatDesc}
+            rgOptions={outputOptions(state.chat_output)}
+            selectedOption={state.chat_output}
+            onChange={async (o) => setState(await setChatOutput(String(o.data)))}
           />
         </PanelSectionRow>
       </PanelSection>
@@ -198,10 +243,18 @@ function Content() {
         {st.mode && st.mode !== "off" && (
           <>
             <PanelSectionRow>
-              <Field label="Juego" description={st.game_sink || "—"} focusable />
+              <Field
+                label="Juego"
+                description={(st.game_sink || "—") + (st.game_source === "manual" ? " (escogida)" : "")}
+                focusable
+              />
             </PanelSectionRow>
             <PanelSectionRow>
-              <Field label="Chat" description={chatLabel} focusable />
+              <Field
+                label="Chat"
+                description={chatLabel + (st.chat_source === "manual" ? " (escogida)" : "")}
+                focusable
+              />
             </PanelSectionRow>
           </>
         )}

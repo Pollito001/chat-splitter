@@ -34,7 +34,11 @@ Open the **Chat Splitter** panel in the Quick Access menu:
 
 - **Split chat and game** (*Separar chat y juego*): turns the whole plugin on or off.
 - **Split without TV too** (*Separar también sin TV*): enables handheld mode (game on speakers, chat on headphones).
-- **Lock game output** (*Fijar la salida del juego*): SteamOS usually moves all audio to headphones when you plug them in; this keeps the game on the TV or speakers.
+- **Lock game output** (*Fijar la salida del juego*): SteamOS usually moves all audio to headphones when you plug them in; this keeps the game on the TV or speakers. Changes you make yourself in Steam's settings are still respected.
+- **Outputs** (*Salidas*): pick the output for the game and for the chat, or leave them on *Automático*.
+  - Game, automatic: the TV if connected, otherwise the speakers.
+  - Chat, automatic: Bluetooth > USB > jack > speakers, never the same output as the game.
+  - If you change the output yourself in Steam's audio settings, the plugin respects it instead of reverting it. Pick *Automático* in the panel to go back to normal.
 - **Volume**: separate sliders for game and chat.
 - **Apps playing now**: lists everything that is playing audio. Toggle any app to treat it as chat (for example, Steam voice chat or a browser). It is saved as a rule.
 - **Chat rules**: keywords that identify chat apps. Defaults: discord, vesktop, webcord, armcord, legcord.

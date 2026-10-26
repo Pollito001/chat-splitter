@@ -1,6 +1,6 @@
 {
   "name": "chat-splitter",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Separa el audio del chat (Discord, Steam, etc.) hacia la Steam Deck mientras el juego suena en la TV.",
   "type": "module",
   "scripts": {
